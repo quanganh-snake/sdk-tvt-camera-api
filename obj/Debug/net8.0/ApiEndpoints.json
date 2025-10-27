@@ -32,6 +32,16 @@
         "Name": "deviceType",
         "Type": "System.Int32",
         "IsRequired": false
+      },
+      {
+        "Name": "pageNum",
+        "Type": "System.Int32",
+        "IsRequired": false
+      },
+      {
+        "Name": "pageSize",
+        "Type": "System.Int32",
+        "IsRequired": false
       }
     ],
     "ReturnTypes": [
@@ -57,6 +67,58 @@
       {
         "Name": "req",
         "Type": "TvtSdkService.Models.FaceGroupAddDto",
+        "IsRequired": true
+      }
+    ],
+    "ReturnTypes": [
+      {
+        "Type": "TvtSdkService.Models.SdkResponse",
+        "MediaTypes": [
+          "text/plain",
+          "application/json",
+          "text/json"
+        ],
+        "StatusCode": 200
+      }
+    ]
+  },
+  {
+    "ContainingType": "TvtSdkService.Controllers.FaceGroupController",
+    "Method": "EditFaceInfoGroup",
+    "RelativePath": "sdk/face-group",
+    "HttpMethod": "PUT",
+    "IsController": true,
+    "Order": 0,
+    "Parameters": [
+      {
+        "Name": "req",
+        "Type": "TvtSdkService.Models.FaceGroupEditDto",
+        "IsRequired": true
+      }
+    ],
+    "ReturnTypes": [
+      {
+        "Type": "TvtSdkService.Models.SdkResponse",
+        "MediaTypes": [
+          "text/plain",
+          "application/json",
+          "text/json"
+        ],
+        "StatusCode": 200
+      }
+    ]
+  },
+  {
+    "ContainingType": "TvtSdkService.Controllers.FaceGroupController",
+    "Method": "DeleteFaceInfoGroup",
+    "RelativePath": "sdk/face-group",
+    "HttpMethod": "DELETE",
+    "IsController": true,
+    "Order": 0,
+    "Parameters": [
+      {
+        "Name": "req",
+        "Type": "TvtSdkService.Models.FaceGroupDeleteDto",
         "IsRequired": true
       }
     ],

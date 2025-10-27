@@ -45,3 +45,4 @@ D:\tvt-camera\TvtSdkService\obj\Debug\net8.0\TvtSdkService.pdb
 D:\tvt-camera\TvtSdkService\obj\Debug\net8.0\TvtSdkService.genruntimeconfig.cache
 D:\tvt-camera\TvtSdkService\obj\Debug\net8.0\ref\TvtSdkService.dll
 D:\tvt-camera\TvtSdkService\obj\Debug\net8.0\staticwebassets.upToDateCheck.txt
+D:\tvt-camera\TvtSdkService\obj\Debug\net8.0\TvtSdkService.sourcelink.json

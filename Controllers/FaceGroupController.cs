@@ -1,6 +1,8 @@
 ﻿using DevSdkByCS;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
+using System;
+using System.Collections.Generic;
 using System.Runtime.InteropServices;
 using TvtSdkService.Interfaces;
 using TvtSdkService.Models;
@@ -15,19 +17,7 @@ namespace TvtSdkService.Controllers
         private readonly SdkFaceGroupService _sdkFaceGroupService;
         private readonly IDeviceContext _deviceContext;
 
-        private NET_SDK_DEVICEINFO oNET_SDK_DEVICEINFO;
-        private Dictionary<int, NET_SDK_FACE_INFO_GROUP_ITEM> m_groupList = new Dictionary<int, NET_SDK_FACE_INFO_GROUP_ITEM>();
-        private Dictionary<int, NET_SDK_FACE_INFO_LIST_ITEM> m_faceInfoList = new Dictionary<int, NET_SDK_FACE_INFO_LIST_ITEM>();
-        private Dictionary<int, NET_SDK_IVE_FACE_MATCH_QUERY_ALBUM_REPLY_INFO> m_ipcFaceInfoList = new Dictionary<int, NET_SDK_IVE_FACE_MATCH_QUERY_ALBUM_REPLY_INFO>();
-        private Dictionary<int, NET_SDK_FACE_IMG_INFO_CH> m_chSnapFaceList = new Dictionary<int, NET_SDK_FACE_IMG_INFO_CH>();
-        private Dictionary<int, NET_SDK_SEARCH_IMAGE_ITEM> m_searchImgList = new Dictionary<int, NET_SDK_SEARCH_IMAGE_ITEM>();
-        private Dictionary<int, NET_SDK_FACE_MATCH_ALARM_TRIGGER> m_faceMatchAlarmList = new Dictionary<int, NET_SDK_FACE_MATCH_ALARM_TRIGGER>();
-        private Dictionary<int, Searched_IPC_FACE_INFO> m_searchedIpcFaceList = new Dictionary<int, Searched_IPC_FACE_INFO>();
-        public const int groupMaxNum = 16;
-        private UInt32 similarity;
-        private UInt32 faceFeatureGroupsNum;
-        private UInt32[] enableCH;
-
+        private const int DefaultPageSize = 10;
 
         public FaceGroupController(SdkFaceGroupService sdkFaceGroupService, IDeviceContext deviceContext)
         {
@@ -36,200 +26,167 @@ namespace TvtSdkService.Controllers
         }
 
         /// <summary>
-        /// Lấy danh sách nhóm khuôn mặt của
+        /// Lấy danh sách nhóm/album khuôn mặt
+        /// IPC: NET_SDK_GET_FACE_IPC_LIST (album)
+        /// NVR: NET_SDK_GET_FACE_INFO_GROUP_LIST (group)
         /// </summary>
-        /// <param name="userId"></param>
-        /// <returns></returns>
         [HttpGet("")]
-        public ActionResult<SdkResponse> GetFaceInfoGroups([FromQuery] int userId, int deviceType)
+        public ActionResult<SdkResponse> GetFaceInfoGroups(
+            [FromQuery] int userId,
+            [FromQuery] int deviceType,
+            [FromQuery] int pageNum = 0,
+            [FromQuery] int pageSize = DefaultPageSize)
         {
-            var effectiveUserId = _deviceContext.CurrentUserId;
-            Console.WriteLine($"Effective UserId from DeviceContext: {effectiveUserId}");
-            Console.WriteLine($"DeviceContext: {_deviceContext.Current}");
+            // Ưu tiên userId từ DeviceContext (đã login), fallback query param
+            int effectiveUserId = _deviceContext.CurrentUserId ?? userId;
 
             IntPtr inBuf = IntPtr.Zero;
             IntPtr outBuf = IntPtr.Zero;
-            // Chuẩn bị input
-            var albumInfo = new NET_SDK_IVE_FACE_MATCH_QUERY_ALBUM_INFO
-            {
-                iPageNum = 0,        // TODO: Có thể đưa vào query string nếu cần phân trang
-                iPageSize = 10,      // TODO: Có thể đưa vào query string nếu cần phân trang
-                bUseTypeFilter = true,
-                iType = 1            // 1: nhóm? (giữ nguyên theo code gốc)
-            };
-
-            int inSize = Marshal.SizeOf(albumInfo);
-            inBuf = Marshal.AllocHGlobal(inSize);
-            Marshal.StructureToPtr(albumInfo, inBuf, false);
-
-            // Chuẩn bị output buffer
-            int outSize = 1024 * 1024; // 1MB
-            outBuf = Marshal.AllocHGlobal(outSize);
+            IntPtr sp = IntPtr.Zero;
 
             try
             {
-                if (deviceType == 2) // Camera IPC
+                // 0) Kiểm tra hỗ trợ FaceMatch trước (cho cả IPC và NVR)
+                uint supportLen = 0;
+                sp = Marshal.AllocHGlobal(sizeof(int));
+                bool supportOk = DevSdkHelper.NET_SDK_FaceMatchOperate(
+                    effectiveUserId,
+                    (int)NET_SDK_FACE_MATCH_OPERATE_TYPE.NET_SDK_GET_FACE_MATCH_SUPPORT,
+                    IntPtr.Zero,
+                    0,
+                    sp,
+                    sizeof(int),
+                    ref supportLen
+                );
+                int iSupport = supportOk ? Marshal.ReadInt32(sp) : 0;
+                Marshal.FreeHGlobal(sp);
+                sp = IntPtr.Zero;
+
+                if (!supportOk || iSupport != 1)
                 {
-                        uint retLen = 0;
-                        int dwCommand = (int)NET_SDK_FACE_MATCH_OPERATE_TYPE.NET_SDK_GET_FACE_IPC_LIST;
+                    return BadRequest(new SdkResponse
+                    {
+                        status = false,
+                        message = "Thiết bị không hỗ trợ FaceMatch hoặc phiên không hợp lệ",
+                        data = new { userId = effectiveUserId, deviceType }
+                    });
+                }
 
-                        bool ok = DevSdkHelper.NET_SDK_FaceMatchOperate(
-                            userId,
-                            dwCommand,
-                            inBuf,
-                            (uint)inSize,
-                            outBuf,
-                            (uint)outSize,
-                            ref retLen
-                        );
+                if (deviceType == 2) // IPC - lấy danh sách album
+                {
+                    // 1) Chuẩn bị input
+                    var albumInfo = new NET_SDK_IVE_FACE_MATCH_QUERY_ALBUM_INFO
+                    {
+                        iPageNum = pageNum,
+                        iPageSize = pageSize,
+                        bUseTypeFilter = true,
+                        iType = 1
+                    };
 
-                        if (!ok)
+                    int inSize = Marshal.SizeOf(albumInfo);
+                    inBuf = Marshal.AllocHGlobal(inSize);
+                    Marshal.StructureToPtr(albumInfo, inBuf, false);
+
+                    // 2) Out buffer
+                    int outSize = 1024 * 1024; // 1MB
+                    outBuf = Marshal.AllocHGlobal(outSize);
+
+                    uint retLen = 0;
+                    int dwCommand = (int)NET_SDK_FACE_MATCH_OPERATE_TYPE.NET_SDK_GET_FACE_IPC_LIST;
+
+                    bool ok = DevSdkHelper.NET_SDK_FaceMatchOperate(
+                        effectiveUserId,
+                        dwCommand,
+                        inBuf,
+                        (uint)inSize,
+                        outBuf,
+                        (uint)outSize,
+                        ref retLen
+                    );
+
+                    if (!ok)
+                    {
+                        uint sdkErr = DevSdkHelper.NET_SDK_GetLastError();
+                        return StatusCode(StatusCodes.Status502BadGateway, new SdkResponse
                         {
-                            return StatusCode(StatusCodes.Status502BadGateway, new SdkResponse
-                            {
-                                status = false,
-                                message = "Gọi SDK thất bại khi lấy danh sách nhóm khuôn mặt",
-                                data = null
-                            });
-                        }
+                            status = false,
+                            message = $"SDK FaceMatchOperate(GET_FACE_IPC_LIST) failed, error={sdkErr}",
+                            data = new { userId = effectiveUserId, deviceType }
+                        });
+                    }
 
-                        if (retLen == 0)
-                        {
-                            return Ok(new SdkResponse
-                            {
-                                status = true,
-                                message = "Không có dữ liệu nhóm khuôn mặt",
-                                data = new
-                                {
-                                    total = 0,
-                                    count = 0,
-                                    items = Array.Empty<object>()
-                                }
-                            });
-                        }
-
-                        // Parse dữ liệu trả về
-                        IntPtr p = outBuf;
-
-                        int totalNum = Marshal.ReadInt32(p);                 // Tổng số lượng
-                        p = IntPtr.Add(p, sizeof(int));
-
-                        int currentPageNum = Marshal.ReadInt32(p);           // Số lượng trên trang hiện tại
-                        p = IntPtr.Add(p, sizeof(int));
-
-                        var items = new List<object>(Math.Max(0, currentPageNum));
-
-                        for (int i = 0; i < currentPageNum; i++)
-                        {
-                            var reply = Marshal.PtrToStructure<NET_SDK_IVE_FACE_MATCH_QUERY_ALBUM_REPLY_INFO>(p);
-                            p = IntPtr.Add(p, Marshal.SizeOf<NET_SDK_IVE_FACE_MATCH_QUERY_ALBUM_REPLY_INFO>());
-
-                            // Bỏ qua bytes ảnh (nếu có)
-                            if (reply.stBaseInfo.iPicSize > 0)
-                            {
-                                p = IntPtr.Add(p, reply.stBaseInfo.iPicSize);
-                            }
-
-                            string name = DevSdkHelper.ByteToStr(reply.stBaseInfo.szName);
-
-                            items.Add(new
-                            {
-                                key = reply.iKey,
-                                name
-                            });
-                        }
-
-                        var groups = new
-                        {
-                            total = totalNum,
-                            count = currentPageNum,
-                            items
-                        };
-
+                    if (retLen == 0)
+                    {
                         return Ok(new SdkResponse
                         {
                             status = true,
-                            message = "Lấy danh sách nhóm khuôn mặt thành công",
-                            data = groups
-                        });
-
-
-            }
-                else if (deviceType == 3) // Camera NVR
-                {
-                    uint lpBytesReturned = 0;
-                    IntPtr sp = Marshal.AllocHGlobal(sizeof(int));
-                    int dwCommand = (int)NET_SDK_FACE_MATCH_OPERATE_TYPE.NET_SDK_GET_FACE_INFO_GROUP_LIST;
-                    bool bResult = DevSdkHelper.NET_SDK_FaceMatchOperate(userId, 1, IntPtr.Zero, 0, sp, sizeof(int), ref lpBytesReturned);
-                    int iSupport = (int)Marshal.PtrToStructure(sp, typeof(int));
-
-                    if (iSupport != 1)
-                    {
-                        return BadRequest(new SdkResponse
-                        {
-                            status = false,
-                            message = "Thiết bị hiện tại không phải NVR, không hỗ trợ API này",
-                            data = null
+                            message = "Không có dữ liệu",
+                            data = new { total = 0, count = 0, items = Array.Empty<object>() }
                         });
                     }
 
-                    Marshal.FreeHGlobal(sp);
-
-                    NET_SDK_FACE_INFO_GROUP_ITEM[] g_Group_Item = new NET_SDK_FACE_INFO_GROUP_ITEM[groupMaxNum];
-                    int g_GroupNum = 0;
-                    lpBytesReturned = 0;
-                    NET_SDK_FACE_INFO_GROUP_ITEM Group_Item = new NET_SDK_FACE_INFO_GROUP_ITEM();
-                    int nSizeOfGroupItem = Marshal.SizeOf(Group_Item);
-                    IntPtr intPtrGroupItem = Marshal.AllocHGlobal(nSizeOfGroupItem * 16);
-                    bResult = DevSdkHelper.NET_SDK_FaceMatchOperate(userId, dwCommand, IntPtr.Zero, 0, intPtrGroupItem, (UInt32)nSizeOfGroupItem * 16, ref lpBytesReturned);
-
-                    // Parse dữ liệu trả về
+                    // 3) Parse
                     IntPtr p = outBuf;
 
-                    int totalNum = Marshal.ReadInt32(p);                 // Tổng số lượng
+                    int totalNum = Marshal.ReadInt32(p);
                     p = IntPtr.Add(p, sizeof(int));
 
-                    int currentPageNum = Marshal.ReadInt32(p);           // Số lượng trên trang hiện tại
+                    int currentPageNum = Marshal.ReadInt32(p);
                     p = IntPtr.Add(p, sizeof(int));
+
                     var items = new List<object>(Math.Max(0, currentPageNum));
 
-                    if (bResult)
+                    for (int i = 0; i < currentPageNum; i++)
                     {
-                        for (int i = 0; i < lpBytesReturned / nSizeOfGroupItem; ++i, ++g_GroupNum)
+                        var reply = Marshal.PtrToStructure<NET_SDK_IVE_FACE_MATCH_QUERY_ALBUM_REPLY_INFO>(p);
+                        p = IntPtr.Add(p, Marshal.SizeOf<NET_SDK_IVE_FACE_MATCH_QUERY_ALBUM_REPLY_INFO>());
+
+                        // Bỏ qua dữ liệu ảnh nếu có
+                        if (reply.stBaseInfo.iPicSize > 0)
                         {
-                            g_Group_Item[i] = (NET_SDK_FACE_INFO_GROUP_ITEM)Marshal.PtrToStructure(intPtrGroupItem + nSizeOfGroupItem * i, typeof(NET_SDK_FACE_INFO_GROUP_ITEM));
-
-                            var reply = Marshal.PtrToStructure<NET_SDK_IVE_FACE_MATCH_QUERY_ALBUM_REPLY_INFO>(p);
-                            p = IntPtr.Add(p, Marshal.SizeOf<NET_SDK_IVE_FACE_MATCH_QUERY_ALBUM_REPLY_INFO>());
-
-                            // Bỏ qua bytes ảnh (nếu có)
-                            if (reply.stBaseInfo.iPicSize > 0)
-                            {
-                                p = IntPtr.Add(p, reply.stBaseInfo.iPicSize);
-                            }
-
-                            string name = DevSdkHelper.ByteToStr(reply.stBaseInfo.szName);
-
-                            items.Add(new
-                            {
-                                key = reply.iKey,
-                                name,
-                                value = _sdkFaceGroupService.ChangeToItems(g_Group_Item[i], i + 1)
-                            }); 
+                            p = IntPtr.Add(p, reply.stBaseInfo.iPicSize);
                         }
+
+                        string name = DevSdkHelper.ByteToStr(reply.stBaseInfo.szName);
+
+                        items.Add(new
+                        {
+                            key = reply.iKey,
+                            name
+                        });
                     }
-                    var groups = new
-                    {
-                        total = totalNum,
-                        count = currentPageNum,
-                        items
-                    };
 
                     return Ok(new SdkResponse
                     {
                         status = true,
-                        message = "Lấy danh sách nhóm khuôn mặt thành công",
-                        data = groups
+                        message = "Lấy danh sách album (IPC) thành công",
+                        data = new { total = totalNum, count = currentPageNum, items }
+                    });
+                }
+                else if (deviceType == 3) // NVR - lấy danh sách group
+                {
+                    var groups = _sdkFaceGroupService.GetFaceInfoGroupListNvr(effectiveUserId);
+                    var items = new List<object>(groups.Count);
+
+                    for (int i = 0; i < groups.Count; i++)
+                    {
+                        var g = groups[i];
+                        string guidStr = System.Text.Encoding.Default.GetString(g.guid ?? Array.Empty<byte>()).TrimEnd('\0');
+                        string nameStr = System.Text.Encoding.UTF8.GetString(g.name ?? Array.Empty<byte>()).TrimEnd('\0');
+
+                        items.Add(new
+                        {
+                            id = g.groupId,
+                            guid = guidStr,
+                            name = nameStr
+                        });
+                    }
+
+                    return Ok(new SdkResponse
+                    {
+                        status = true,
+                        message = "Lấy danh sách nhóm (NVR) thành công",
+                        data = new { total = items.Count, count = items.Count, items }
                     });
                 }
                 else
@@ -237,8 +194,8 @@ namespace TvtSdkService.Controllers
                     return BadRequest(new SdkResponse
                     {
                         status = false,
-                        message = "Thiết bị hiện tại không phải IPC hoặc NVR, không hỗ trợ API này",
-                        data = null
+                        message = "Thiết bị hiện tại không phải IPC hoặc NVR",
+                        data = new { userId = effectiveUserId, deviceType }
                     });
                 }
             }
@@ -247,31 +204,21 @@ namespace TvtSdkService.Controllers
                 return StatusCode(StatusCodes.Status500InternalServerError, new SdkResponse
                 {
                     status = false,
-                    message = $"Lỗi khi lấy danh sách nhóm khuôn mặt: {ex.Message}",
+                    message = $"Lỗi khi lấy danh sách nhóm/album khuôn mặt: {ex.Message}",
                     data = null
                 });
             }
             finally
             {
-                if (inBuf != IntPtr.Zero)
-                {
-                    Marshal.FreeHGlobal(inBuf);
-                }
-                if (outBuf != IntPtr.Zero)
-                {
-                    Marshal.FreeHGlobal(outBuf);
-                }
+                if (sp != IntPtr.Zero) Marshal.FreeHGlobal(sp);
+                if (inBuf != IntPtr.Zero) Marshal.FreeHGlobal(inBuf);
+                if (outBuf != IntPtr.Zero) Marshal.FreeHGlobal(outBuf);
             }
-
-
-
         }
 
         /// <summary>
-        /// Thêm mới nhóm khuôn mặt
+        /// Tạo nhóm khuôn mặt (NVR)
         /// </summary>
-        /// <param name="req"></param>
-        /// <returns></returns>
         [HttpPost("")]
         public ActionResult<SdkResponse> CreateFaceInfoGroup([FromBody] FaceGroupAddDto req)
         {
@@ -285,29 +232,99 @@ namespace TvtSdkService.Controllers
                 });
             }
 
-            bool created = _sdkFaceGroupService.CreateFaceInfoGroup(req.userId, req.groupName, req.property);
+            int effectiveUserId = _deviceContext.CurrentUserId ?? req.userId;
+            bool created = _sdkFaceGroupService.CreateFaceInfoGroup(effectiveUserId, req.groupName, req.property);
 
             if (created)
             {
-                // Trả về 201 Created cùng response chuẩn
                 return StatusCode(StatusCodes.Status201Created, new SdkResponse
                 {
                     status = true,
                     message = "Tạo nhóm khuôn mặt thành công",
-                    data = new
-                    {
-                        userId = req.userId,
-                        groupName = req.groupName,
-                        property = req.property
-                    }
+                    data = new { userId = effectiveUserId, req.groupName, req.property }
                 });
             }
 
+            uint sdkErr = DevSdkHelper.NET_SDK_GetLastError();
             return BadRequest(new SdkResponse
             {
                 status = false,
-                message = "Tạo nhóm khuôn mặt thất bại",
+                message = $"Tạo nhóm khuôn mặt thất bại, error={sdkErr}",
                 data = null
+            });
+        }
+
+        /// <summary>
+        /// Cập nhật tên/thuộc tính nhóm khuôn mặt (NVR)
+        /// </summary>
+        [HttpPut("")]
+        public ActionResult<SdkResponse> EditFaceInfoGroup([FromBody] FaceGroupEditDto req)
+        {
+            if (!ModelState.IsValid)
+            {
+                return BadRequest(new SdkResponse
+                {
+                    status = false,
+                    message = "Dữ liệu không hợp lệ",
+                    data = ModelState
+                });
+            }
+
+            int effectiveUserId = _deviceContext.CurrentUserId ?? req.userId;
+            bool ok = _sdkFaceGroupService.EditFaceInfoGroup(effectiveUserId, req.groupId, req.groupName, req.property);
+            if (!ok)
+            {
+                uint sdkErr = DevSdkHelper.NET_SDK_GetLastError();
+                return BadRequest(new SdkResponse
+                {
+                    status = false,
+                    message = $"Cập nhật nhóm khuôn mặt thất bại, error={sdkErr}",
+                    data = null
+                });
+            }
+
+            return Ok(new SdkResponse
+            {
+                status = true,
+                message = "Cập nhật nhóm khuôn mặt thành công",
+                data = new { userId = effectiveUserId, req.groupId, req.groupName, req.property }
+            });
+        }
+
+        /// <summary>
+        /// Xóa nhóm khuôn mặt (NVR)
+        /// </summary>
+        [HttpDelete("")]
+        public ActionResult<SdkResponse> DeleteFaceInfoGroup([FromBody] FaceGroupDeleteDto req)
+        {
+            if (!ModelState.IsValid)
+            {
+                return BadRequest(new SdkResponse
+                {
+                    status = false,
+                    message = "Dữ liệu không hợp lệ",
+                    data = ModelState
+                });
+            }
+
+            int effectiveUserId = _deviceContext.CurrentUserId ?? req.userId;
+            bool ok = _sdkFaceGroupService.DeleteFaceInfoGroup(effectiveUserId, req.groupId);
+            if (!ok)
+            {
+                uint sdkErr = DevSdkHelper.NET_SDK_GetLastError();
+                return BadRequest(new SdkResponse
+                {
+                    status = false,
+                    message = $"Xóa nhóm khuôn mặt thất bại, error={sdkErr}",
+                    data = null
+                });
+            }
+
+            return Ok(new SdkResponse
+            {
+                status = true,
+                message = "Xóa nhóm khuôn mặt thành công",
+                data = new { userId = effectiveUserId, req.groupId }
             });
         }
     }

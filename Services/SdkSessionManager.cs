@@ -149,12 +149,12 @@ namespace TvtSdkService.Services
             _currentUserId = userId;
 
             // Lưu session vào store để các request sau dùng
-            _sessionStore.AddOrUpdate(new DeviceSessionDto
-            {
-                UserId = userId,
-                DeviceInfo = info,
-                Connection = conn
-            });
+            //_sessionStore.AddOrUpdate(new DeviceSessionDto
+            //{
+            //    UserId = userId,
+            //    DeviceInfo = info,
+            //    Connection = conn
+            //});
 
             return new LoginResponse
             {

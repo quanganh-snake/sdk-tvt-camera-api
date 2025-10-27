@@ -14,7 +14,7 @@ using System.Reflection;
 [assembly: System.Reflection.AssemblyCompanyAttribute("TvtSdkService")]
 [assembly: System.Reflection.AssemblyConfigurationAttribute("Debug")]
 [assembly: System.Reflection.AssemblyFileVersionAttribute("1.0.0.0")]
-[assembly: System.Reflection.AssemblyInformationalVersionAttribute("1.0.0")]
+[assembly: System.Reflection.AssemblyInformationalVersionAttribute("1.0.0+5951bbee0e7a6eacdaa1e1a09c39a1b746bec18b")]
 [assembly: System.Reflection.AssemblyProductAttribute("TvtSdkService")]
 [assembly: System.Reflection.AssemblyTitleAttribute("TvtSdkService")]
 [assembly: System.Reflection.AssemblyVersionAttribute("1.0.0.0")]

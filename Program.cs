@@ -3,6 +3,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.FileProviders;
 using Microsoft.Extensions.Hosting;
 using System.IO;
+using TvtSdkService.Interfaces;
 using TvtSdkService.Middlewares;
 using TvtSdkService.Services;
 
@@ -16,6 +17,11 @@ builder.Services.AddCors(o => o.AddDefaultPolicy(p => p.AllowAnyOrigin().AllowAn
 // DI: SdkSessionManager
 builder.Services.AddSingleton<SdkSessionManager>();
 builder.Services.AddScoped<SdkFaceGroupService>();
+
+// NEW: register session store + device context
+builder.Services.AddSingleton<IDeviceSessionStore, InMemoryDeviceSessionStore>();
+builder.Services.AddScoped<IDeviceContext, DeviceContext>();
+
 var app = builder.Build();
 
 // Initialize SDK on startup
